@@ -10,7 +10,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     env:
       # The test playbook finds the role by name in the checkout's parent dir.
       ANSIBLE_ROLES_PATH: ${{ github.workspace }}/..
@@ -34,3 +38,17 @@ jobs:
 
       - name: Run Ansible Role Test
         run: ansible-playbook test/test.yml -i test/inventory --check --diff
+
+      # The runners are throwaway VMs with passwordless sudo, so the real
+      # changes can be tested here. Their default config is not hardened.
+      - name: Remediate
+        run: ansible-playbook test/test.yml -i test/inventory --diff -e ssh_pqc_expect=REMEDIATED
+
+      - name: Rerun finds it compliant
+        run: ansible-playbook test/test.yml -i test/inventory -e ssh_pqc_expect=COMPLIANT
+
+      - name: Roll back
+        run: >-
+          ansible-playbook test/test.yml -i test/inventory --diff
+          -e ssh_pqc_remediate=false -e ssh_pqc_rollback=true
+          -e "ssh_pqc_expect='ROLLED BACK'"

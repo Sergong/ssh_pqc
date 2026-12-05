@@ -1,10 +1,10 @@
 ---
-# Debian/Ubuntu and Fedora/RHEL: undo linux-remediate.yml.
+# Linux and macOS: undo unix-remediate.yml.
 # The two 00-pqc.conf drop-ins are entirely ours, so deleting them restores
 # the previous behaviour exactly. An Include line the remediation may have
 # added is left in place: it only reads the (now empty of ours) .d directory.
 
-- name: Roll back OpenSSH PQ config (Linux)
+- name: Roll back OpenSSH PQ config (Linux/macOS)
   become: true
   block:
     - name: Find files written by this role (and old copy backups of them)
@@ -42,13 +42,17 @@
           changed_when: false
           check_mode: false
 
+        # macOS: no reload needed, launchd starts a new sshd per connection.
         - name: Get service states
           ansible.builtin.service_facts:
+          when: ansible_facts['os_family'] != 'Darwin'
 
         - name: Reload sshd
           ansible.builtin.systemd:
             name: "{{ _svc }}"
             state: reloaded
-          when: ansible_facts['services'][_svc ~ '.service']['state'] | default('') == 'running'
+          when:
+            - ansible_facts['os_family'] != 'Darwin'
+            - ansible_facts['services'][_svc ~ '.service']['state'] | default('') == 'running'
           vars:
             _svc: "{{ 'sshd' if ansible_facts['os_family'] == 'RedHat' else 'ssh' }}"

@@ -23,6 +23,9 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: macOS
+      versions:
+        - all
     - name: Windows
       versions:
         - all

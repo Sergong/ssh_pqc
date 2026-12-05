@@ -1,8 +1,8 @@
 ---
-# Debian/Ubuntu and Fedora/RHEL: collect what OpenSSH supports and what it is configured to use.
+# Linux and macOS: collect what OpenSSH supports and what it is configured to use.
 # Sets the raw ssh_pqc_* facts that evaluate.yml reads.
 
-- name: Collect OpenSSH facts (Linux)
+- name: Collect OpenSSH facts (Linux/macOS)
   become: true
   block:
     - name: Check whether the OpenSSH client is installed
@@ -37,7 +37,7 @@
         path: /run/sshd
         state: directory
         owner: root
-        group: root
+        group: "{{ ssh_pqc_root_group }}"
         mode: "0755"
       when: ssh_pqc_sshd_bin.stat.exists and ansible_facts['os_family'] == 'Debian'
 
@@ -70,6 +70,7 @@
         ssh_pqc_srv_mac: "{{ (_srv.macs | default('')).split(',') | reject('equalto', '') | list }}"
         ssh_pqc_cli_kex: "{{ (_cli.kexalgorithms | default('')).split(',') | reject('equalto', '') | list }}"
       vars:
-        # "keyword value" lines -> {keyword: value}
-        _srv: "{{ dict(ssh_pqc_sshd_t.stdout_lines | default([]) | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"
-        _cli: "{{ dict(ssh_pqc_ssh_g.stdout_lines | default([]) | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"
+        # "keyword value" lines -> {keyword: value}. Lower-cased: OpenSSH 10.5
+        # (macOS 27) prints "KexAlgorithms"/"Macs", older versions lower case.
+        _srv: "{{ dict(ssh_pqc_sshd_t.stdout_lines | default([]) | map('lower') | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"
+        _cli: "{{ dict(ssh_pqc_ssh_g.stdout_lines | default([]) | map('lower') | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"

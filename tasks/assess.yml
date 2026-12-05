@@ -95,4 +95,5 @@
     _upgrade_hint:
       Debian: no PQ key exchange in this OpenSSH; needs 8.5+, i.e. Debian 12 / Ubuntu 22.04 or newer (OS upgrade)
       RedHat: no PQ key exchange in this OpenSSH; try ssh_pqc_upgrade_package=true, else upgrade the OS release
+      Darwin: no PQ key exchange in this OpenSSH; it ships with macOS, so update macOS
       Windows: no PQ key exchange in this OpenSSH; install a newer Win32-OpenSSH (e.g. winget install Microsoft.OpenSSH.Preview)

@@ -3,7 +3,9 @@
 
 - name: Pick the task files for this OS
   ansible.builtin.set_fact:
-    ssh_pqc_os: "{{ 'windows' if ansible_facts['os_family'] == 'Windows' else 'linux' }}"
+    ssh_pqc_os: "{{ 'windows' if ansible_facts['os_family'] == 'Windows' else 'unix' }}"
+    # Group of root-owned files: root on Linux, wheel on macOS.
+    ssh_pqc_root_group: "{{ 'wheel' if ansible_facts['os_family'] == 'Darwin' else 'root' }}"
 
 # In strict mode, refuse to lock out the control node.
 - name: Check this control node can still connect in strict mode

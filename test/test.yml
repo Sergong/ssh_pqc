@@ -1,6 +1,7 @@
 ---
 # Run with --check: audits for real (the read-only commands also run in check
-# mode) and dry-runs remediation without changing anything.
+# mode) and dry-runs remediation without changing anything. CI also runs it
+# without --check on its throwaway VMs: remediate, rerun, roll back.
 - name: Test role on localhost
   hosts: localhost
   vars:
@@ -21,3 +22,10 @@
     - name: The role must have recorded a result
       ansible.builtin.assert:
         that: ssh_pqc_result.status is defined
+
+    # CI passes the status each step should end with (see the workflow).
+    - name: The result must be the expected one
+      ansible.builtin.assert:
+        that: ssh_pqc_result.status == ssh_pqc_expect
+        fail_msg: "Expected {{ ssh_pqc_expect }}, got {{ ssh_pqc_result.status }}: {{ ssh_pqc_result.detail }}"
+      when: ssh_pqc_expect is defined

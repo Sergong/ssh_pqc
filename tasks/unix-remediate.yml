@@ -1,13 +1,17 @@
 ---
-# Debian/Ubuntu and Fedora/RHEL: write drop-in configs that put PQ key
-# exchange first. OpenSSH uses the FIRST value it reads for each keyword, and
-# both families include their .d directory near the top, so 00-pqc.conf wins.
+# Linux and macOS: write drop-in configs that put PQ key exchange first.
+# OpenSSH uses the FIRST value it reads for each keyword, and all of these
+# include their .d directory near the top, so 00-pqc.conf wins.
 # On Fedora/RHEL it also sorts before the crypto-policies include
 # (40-redhat-crypto-policies.conf / 50-redhat.conf), so it overrides the
-# system crypto policy for SSH only.
+# system crypto policy for SSH only. On macOS it sorts before 100-macos.conf.
 
-- name: Remediate OpenSSH (Linux)
+- name: Remediate OpenSSH (Linux/macOS)
   become: true
+  vars:
+    # macOS includes "sshd_config.d/*", Linux "sshd_config.d/*.conf". Match
+    # the existing line exactly so it is left alone rather than rewritten.
+    _inc_glob: "{{ '*' if ansible_facts['os_family'] == 'Darwin' else '*.conf' }}"
   block:
     - name: Server config
       when: ssh_pqc_server | bool and not ssh_pqc_srv_ok | bool
@@ -15,8 +19,8 @@
         - name: Make sure sshd_config reads its drop-in directory
           ansible.builtin.lineinfile:
             path: /etc/ssh/sshd_config
-            regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf'
-            line: Include /etc/ssh/sshd_config.d/*.conf
+            regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/{{ _inc_glob | regex_escape }}\s*$'
+            line: Include /etc/ssh/sshd_config.d/{{ _inc_glob }}
             insertbefore: BOF
             backup: true
 
@@ -24,7 +28,7 @@
           ansible.builtin.copy:
             dest: /etc/ssh/sshd_config.d/00-pqc.conf
             owner: root
-            group: root
+            group: "{{ ssh_pqc_root_group }}"
             mode: "0644"
             content: |
               # Managed by Ansible (role ssh_pqc). Post-quantum key exchange first.
@@ -51,8 +55,11 @@
               ansible.builtin.fail:
                 msg: "sshd -t rejected the new config and it was removed: {{ ansible_failed_result.stderr | default('') }}"
 
+        # macOS needs no reload: launchd starts a new sshd for every
+        # connection, which reads the config afresh.
         - name: Get service states
           ansible.builtin.service_facts:
+          when: ansible_facts['os_family'] != 'Darwin'
 
         # Reload keeps open sessions, this one included. With socket activation
         # and the service stopped, new connections read the new config anyway.
@@ -61,6 +68,7 @@
             name: "{{ _svc }}"
             state: reloaded
           when:
+            - ansible_facts['os_family'] != 'Darwin'
             - ssh_pqc_srv_dropin is changed
             - ansible_facts['services'][_svc ~ '.service']['state'] | default('') == 'running'
           vars:
@@ -73,7 +81,7 @@
           ansible.builtin.copy:
             dest: /etc/ssh/ssh_config.d/00-pqc.conf
             owner: root
-            group: root
+            group: "{{ ssh_pqc_root_group }}"
             mode: "0644"
             content: |
               # Managed by Ansible (role ssh_pqc). Post-quantum key exchange first,
@@ -84,7 +92,7 @@
         - name: Make sure ssh_config reads its drop-in directory
           ansible.builtin.lineinfile:
             path: /etc/ssh/ssh_config
-            regexp: '^\s*Include\s+/etc/ssh/ssh_config\.d/\*\.conf'
-            line: Include /etc/ssh/ssh_config.d/*.conf
+            regexp: '^\s*Include\s+/etc/ssh/ssh_config\.d/{{ _inc_glob | regex_escape }}\s*$'
+            line: Include /etc/ssh/ssh_config.d/{{ _inc_glob }}
             insertbefore: BOF
             backup: true
