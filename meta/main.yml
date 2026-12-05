@@ -1,0 +1,40 @@
+galaxy_info:
+  role_name: ssh_pqc
+  author: Serge Meeuwsen
+  description: Audit OpenSSH for post-quantum key exchange (ML-KEM/sntrup761) and remediate or roll back, on Debian/Ubuntu, Fedora/RHEL and Windows
+  company: My company
+  namespace: sergong
+  license: MIT
+  min_ansible_version: "2.15"
+
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Fedora
+      versions:
+        - all
+    - name: EL
+      versions:
+        - "9"
+        - "10"
+    - name: Windows
+      versions:
+        - all
+
+  galaxy_tags:
+    - ssh
+    - openssh
+    - pqc
+    - postquantum
+    - mlkem
+    - security
+    - hardening
+
+# Windows hosts also need the ansible.windows collection.
+dependencies: []

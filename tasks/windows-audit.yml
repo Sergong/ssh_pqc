@@ -1,0 +1,71 @@
+---
+# Windows: collect what Win32-OpenSSH supports and what it is configured to use.
+# Sets the raw ssh_pqc_* facts that evaluate.yml reads.
+
+- name: Collect OpenSSH facts (Windows)
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Continue'
+      $Ansible.Changed = $false
+
+      # sshd.exe from the service (built-in capability or MSI install).
+      $sshd = $null
+      $svc = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+      if ($svc -and $svc.PathName -match '^"?(.+?\.exe)') { $sshd = $Matches[1] }
+
+      # Prefer the ssh.exe next to sshd.exe so client and server match.
+      $ssh = $null
+      if ($sshd -and (Test-Path (Join-Path (Split-Path $sshd) 'ssh.exe'))) {
+          $ssh = Join-Path (Split-Path $sshd) 'ssh.exe'
+      } else {
+          $cmd = Get-Command ssh.exe -ErrorAction SilentlyContinue
+          if ($cmd) { $ssh = $cmd.Source }
+      }
+
+      function Get-Lines([string]$exe, [string[]]$argList) {
+          @(& $exe @argList 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+      }
+      function Get-Field([string[]]$lines, [string]$name) {
+          $line = $lines | Where-Object { $_ -like "$name *" } | Select-Object -First 1
+          if ($line) { @(($line -split ' ', 2)[1] -split ',' | Where-Object { $_ }) } else { @() }
+      }
+
+      $r = [ordered]@{
+          installed = [bool]$ssh; server = [bool]$sshd
+          sshd_path = $sshd; ssh_path = $ssh; version = ''
+          sup_kex = @(); sup_cipher = @(); sup_mac = @()
+          srv_kex = @(); srv_cipher = @(); srv_mac = @(); cli_kex = @()
+      }
+      if ($ssh) {
+          $r.version    = ((& $ssh -V 2>&1) | ForEach-Object { "$_" }) -join ' '
+          $r.sup_kex    = Get-Lines $ssh @('-Q', 'kex')
+          $r.sup_cipher = Get-Lines $ssh @('-Q', 'cipher')
+          $r.sup_mac    = Get-Lines $ssh @('-Q', 'mac')
+          $r.cli_kex    = Get-Field (Get-Lines $ssh @('-G', 'localhost')) 'kexalgorithms'
+      }
+      if ($sshd) {
+          $t = Get-Lines $sshd @('-T')
+          $r.srv_kex    = Get-Field $t 'kexalgorithms'
+          $r.srv_cipher = Get-Field $t 'ciphers'
+          $r.srv_mac    = Get-Field $t 'macs'
+      }
+      [PSCustomObject]$r
+  register: ssh_pqc_win_probe
+  check_mode: false # read-only, also needed for --check
+
+- name: Store raw OpenSSH facts
+  ansible.builtin.set_fact:
+    ssh_pqc_installed: "{{ _p.installed | bool }}"
+    ssh_pqc_server: "{{ _p.server | bool }}"
+    ssh_pqc_win_sshd: "{{ _p.sshd_path }}"
+    ssh_pqc_win_ssh: "{{ _p.ssh_path }}"
+    ssh_pqc_version_str: "{{ _p.version | default('', true) | trim }}"
+    ssh_pqc_sup_kex: "{{ _p.sup_kex | default([], true) | list }}"
+    ssh_pqc_sup_cipher: "{{ _p.sup_cipher | default([], true) | list }}"
+    ssh_pqc_sup_mac: "{{ _p.sup_mac | default([], true) | list }}"
+    ssh_pqc_srv_kex: "{{ _p.srv_kex | default([], true) | list }}"
+    ssh_pqc_srv_cipher: "{{ _p.srv_cipher | default([], true) | list }}"
+    ssh_pqc_srv_mac: "{{ _p.srv_mac | default([], true) | list }}"
+    ssh_pqc_cli_kex: "{{ _p.cli_kex | default([], true) | list }}"
+  vars:
+    _p: "{{ ssh_pqc_win_probe.output[0] }}"

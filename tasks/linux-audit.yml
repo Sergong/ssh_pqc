@@ -1,0 +1,75 @@
+---
+# Debian/Ubuntu and Fedora/RHEL: collect what OpenSSH supports and what it is configured to use.
+# Sets the raw ssh_pqc_* facts that evaluate.yml reads.
+
+- name: Collect OpenSSH facts (Linux)
+  become: true
+  block:
+    - name: Check whether the OpenSSH client is installed
+      ansible.builtin.stat:
+        path: /usr/bin/ssh
+      register: ssh_pqc_ssh_bin
+
+    - name: Check whether the OpenSSH server is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/sshd
+      register: ssh_pqc_sshd_bin
+
+    - name: Get the OpenSSH version
+      ansible.builtin.command: ssh -V
+      register: ssh_pqc_version
+      changed_when: false
+      check_mode: false
+      when: ssh_pqc_ssh_bin.stat.exists
+
+    - name: List algorithms this OpenSSH supports
+      ansible.builtin.command: "ssh -Q {{ item }}"
+      loop: [kex, cipher, mac]
+      register: ssh_pqc_query
+      changed_when: false
+      check_mode: false
+      when: ssh_pqc_ssh_bin.stat.exists
+
+    # Debian's sshd -T refuses to run without it. It is missing when
+    # ssh.service has never started (socket activation on newer Ubuntu).
+    - name: Ensure the privilege separation directory exists
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: ssh_pqc_sshd_bin.stat.exists and ansible_facts['os_family'] == 'Debian'
+
+    # Runs sshd -T with the service's extra options, and with a throwaway
+    # host key if sshd has never been started (see the script).
+    - name: Read the effective server config
+      ansible.builtin.script: sshd-check.sh -T
+      register: ssh_pqc_sshd_t
+      changed_when: false
+      check_mode: false
+      when: ssh_pqc_sshd_bin.stat.exists
+
+    - name: Read the effective client config
+      ansible.builtin.command: ssh -G localhost
+      register: ssh_pqc_ssh_g
+      changed_when: false
+      check_mode: false
+      when: ssh_pqc_ssh_bin.stat.exists
+
+    - name: Store raw OpenSSH facts
+      ansible.builtin.set_fact:
+        ssh_pqc_installed: "{{ ssh_pqc_ssh_bin.stat.exists }}"
+        ssh_pqc_server: "{{ ssh_pqc_sshd_bin.stat.exists }}"
+        ssh_pqc_version_str: "{{ ((ssh_pqc_version.stderr | default('')) ~ (ssh_pqc_version.stdout | default(''))) | trim }}"
+        ssh_pqc_sup_kex: "{{ ssh_pqc_query.results[0].stdout_lines | default([]) }}"
+        ssh_pqc_sup_cipher: "{{ ssh_pqc_query.results[1].stdout_lines | default([]) }}"
+        ssh_pqc_sup_mac: "{{ ssh_pqc_query.results[2].stdout_lines | default([]) }}"
+        ssh_pqc_srv_kex: "{{ (_srv.kexalgorithms | default('')).split(',') | reject('equalto', '') | list }}"
+        ssh_pqc_srv_cipher: "{{ (_srv.ciphers | default('')).split(',') | reject('equalto', '') | list }}"
+        ssh_pqc_srv_mac: "{{ (_srv.macs | default('')).split(',') | reject('equalto', '') | list }}"
+        ssh_pqc_cli_kex: "{{ (_cli.kexalgorithms | default('')).split(',') | reject('equalto', '') | list }}"
+      vars:
+        # "keyword value" lines -> {keyword: value}
+        _srv: "{{ dict(ssh_pqc_sshd_t.stdout_lines | default([]) | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"
+        _cli: "{{ dict(ssh_pqc_ssh_g.stdout_lines | default([]) | select('search', ' ') | map('regex_findall', '^(\\S+) (.*)$') | map('first')) }}"

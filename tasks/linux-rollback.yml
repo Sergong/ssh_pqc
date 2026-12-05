@@ -1,0 +1,54 @@
+---
+# Debian/Ubuntu and Fedora/RHEL: undo linux-remediate.yml.
+# The two 00-pqc.conf drop-ins are entirely ours, so deleting them restores
+# the previous behaviour exactly. An Include line the remediation may have
+# added is left in place: it only reads the (now empty of ours) .d directory.
+
+- name: Roll back OpenSSH PQ config (Linux)
+  become: true
+  block:
+    - name: Find files written by this role (and old copy backups of them)
+      ansible.builtin.find:
+        paths:
+          - /etc/ssh/sshd_config.d
+          - /etc/ssh/ssh_config.d
+        patterns:
+          - 00-pqc.conf
+          - 00-pqc.conf.*~
+      register: ssh_pqc_rb_found
+
+    - name: Remove them
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ ssh_pqc_rb_found.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: ssh_pqc_rb_removed
+
+    - name: Check whether the server drop-in was removed
+      ansible.builtin.set_fact:
+        ssh_pqc_rb_server: >-
+          {{ ssh_pqc_rb_removed.results | default([]) | selectattr('changed')
+             | map(attribute='item.path') | select('equalto', '/etc/ssh/sshd_config.d/00-pqc.conf')
+             | list | length > 0 }}
+        ssh_pqc_rolled_back: "{{ ssh_pqc_rb_removed is changed }}"
+
+    - name: Reload sshd with its previous config
+      when: ssh_pqc_rb_server | bool
+      block:
+        - name: Validate the server config
+          ansible.builtin.script: sshd-check.sh -t
+          changed_when: false
+          check_mode: false
+
+        - name: Get service states
+          ansible.builtin.service_facts:
+
+        - name: Reload sshd
+          ansible.builtin.systemd:
+            name: "{{ _svc }}"
+            state: reloaded
+          when: ansible_facts['services'][_svc ~ '.service']['state'] | default('') == 'running'
+          vars:
+            _svc: "{{ 'sshd' if ansible_facts['os_family'] == 'RedHat' else 'ssh' }}"

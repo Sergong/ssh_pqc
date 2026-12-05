@@ -1,0 +1,23 @@
+---
+# One line per host, from the ssh_pqc_result fact each host recorded.
+# Use in a later play so hosts the role skipped are still listed:
+#
+#   - name: Summary
+#     hosts: all
+#     gather_facts: false
+#     tasks:
+#       - name: Post-quantum SSH status per host
+#         ansible.builtin.include_role:
+#           name: ssh_pqc
+#           tasks_from: summary
+#
+# Hosts that failed earlier are dropped from that play but still listed.
+
+- name: Post-quantum SSH status per host
+  run_once: true # noqa: run-once[task]
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }}:
+      {{ hostvars[item].ssh_pqc_result.status | default('NO RESULT (failed or unreachable)') }}
+      {{ ('- ' ~ hostvars[item].ssh_pqc_result.detail) if hostvars[item].ssh_pqc_result is defined else '' }}
+  loop: "{{ query('inventory_hostnames', ansible_limit | default('all')) }}"

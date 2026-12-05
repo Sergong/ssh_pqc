@@ -1,0 +1,90 @@
+---
+# Debian/Ubuntu and Fedora/RHEL: write drop-in configs that put PQ key
+# exchange first. OpenSSH uses the FIRST value it reads for each keyword, and
+# both families include their .d directory near the top, so 00-pqc.conf wins.
+# On Fedora/RHEL it also sorts before the crypto-policies include
+# (40-redhat-crypto-policies.conf / 50-redhat.conf), so it overrides the
+# system crypto policy for SSH only.
+
+- name: Remediate OpenSSH (Linux)
+  become: true
+  block:
+    - name: Server config
+      when: ssh_pqc_server | bool and not ssh_pqc_srv_ok | bool
+      block:
+        - name: Make sure sshd_config reads its drop-in directory
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/sshd_config
+            regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf'
+            line: Include /etc/ssh/sshd_config.d/*.conf
+            insertbefore: BOF
+            backup: true
+
+        - name: Write server PQ drop-in
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/00-pqc.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by Ansible (role ssh_pqc). Post-quantum key exchange first.
+              # Undo: run the ssh_pqc role with ssh_pqc_rollback=true
+              KexAlgorithms {{ ssh_pqc_want_srv_kex | join(',') }}
+              {% if ssh_pqc_harden_ciphers | bool %}
+              Ciphers {{ ssh_pqc_want_cipher | join(',') }}
+              MACs {{ ssh_pqc_want_mac | join(',') }}
+              {% endif %}
+          register: ssh_pqc_srv_dropin
+
+        - name: Validate the server config, undo the drop-in if it is invalid
+          block:
+            - name: Validate the server config
+              ansible.builtin.script: sshd-check.sh -t
+              changed_when: false
+          rescue:
+            - name: Remove the invalid drop-in
+              ansible.builtin.file:
+                path: /etc/ssh/sshd_config.d/00-pqc.conf
+                state: absent
+
+            - name: Stop here
+              ansible.builtin.fail:
+                msg: "sshd -t rejected the new config and it was removed: {{ ansible_failed_result.stderr | default('') }}"
+
+        - name: Get service states
+          ansible.builtin.service_facts:
+
+        # Reload keeps open sessions, this one included. With socket activation
+        # and the service stopped, new connections read the new config anyway.
+        - name: Reload sshd
+          ansible.builtin.systemd:
+            name: "{{ _svc }}"
+            state: reloaded
+          when:
+            - ssh_pqc_srv_dropin is changed
+            - ansible_facts['services'][_svc ~ '.service']['state'] | default('') == 'running'
+          vars:
+            _svc: "{{ 'sshd' if ansible_facts['os_family'] == 'RedHat' else 'ssh' }}"
+
+    - name: Client config
+      when: ssh_pqc_manage_client | bool and not ssh_pqc_cli_ok | bool
+      block:
+        - name: Write client PQ drop-in
+          ansible.builtin.copy:
+            dest: /etc/ssh/ssh_config.d/00-pqc.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by Ansible (role ssh_pqc). Post-quantum key exchange first,
+              # classical fallback for servers that do not support it yet.
+              # Undo: run the ssh_pqc role with ssh_pqc_rollback=true
+              KexAlgorithms {{ ssh_pqc_want_cli_kex | join(',') }}
+
+        - name: Make sure ssh_config reads its drop-in directory
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/ssh_config
+            regexp: '^\s*Include\s+/etc/ssh/ssh_config\.d/\*\.conf'
+            line: Include /etc/ssh/ssh_config.d/*.conf
+            insertbefore: BOF
+            backup: true

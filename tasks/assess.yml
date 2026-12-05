@@ -1,0 +1,98 @@
+---
+# Included by run.yml once OpenSSH is known to be installed.
+
+- name: Evaluate
+  ansible.builtin.include_tasks: evaluate.yml
+
+- name: Show audit result
+  ansible.builtin.debug:
+    msg:
+      - "OpenSSH: {{ ssh_pqc_version_str }}"
+      - "PQ key exchange supported: {{ ssh_pqc_sup_kex | select('match', ssh_pqc_kex_regex) | join(', ') or 'NONE' }}"
+      - "Server KEX offered: {{ ssh_pqc_srv_kex | join(',') if ssh_pqc_server | bool else 'no sshd installed' }}"
+      - "Server ciphers:     {{ ssh_pqc_srv_cipher | join(',') if ssh_pqc_server | bool else '-' }}"
+      - "Server MACs:        {{ ssh_pqc_srv_mac | join(',') if ssh_pqc_server | bool else '-' }}"
+      - "Client KEX order:   {{ ssh_pqc_cli_kex | join(',') }}"
+      - "Server compliant: {{ ssh_pqc_srv_ok }}   Client compliant: {{ ssh_pqc_cli_ok }}"
+      - "Issues: {{ ssh_pqc_issues | join('; ') or 'none' }}"
+
+# Decided up front: a block's "when" is re-checked for every task in it,
+# and re-evaluating inside the block changes ssh_pqc_srv_ok/cli_ok.
+- name: Decide whether to remediate
+  ansible.builtin.set_fact:
+    ssh_pqc_do_fix: >-
+      {{ ssh_pqc_remediate | bool and ssh_pqc_capable | bool
+         and not (ssh_pqc_srv_ok | bool and ssh_pqc_cli_ok | bool) }}
+
+- name: Remediate
+  when: ssh_pqc_do_fix | bool
+  block:
+    - name: Apply config
+      ansible.builtin.include_tasks: "{{ ssh_pqc_os }}-remediate.yml"
+
+    - name: Re-audit
+      ansible.builtin.include_tasks: "{{ ssh_pqc_os }}-audit.yml"
+
+    - name: Re-evaluate
+      ansible.builtin.include_tasks: evaluate.yml
+
+    # In --check mode nothing was written, so there is nothing to confirm.
+    - name: Confirm the new settings are in effect
+      ansible.builtin.assert:
+        that:
+          - ssh_pqc_srv_ok | bool
+          - ssh_pqc_cli_ok | bool
+        fail_msg: >-
+          The config was written but is not in effect. Something takes
+          priority: a KexAlgorithms, Ciphers or MACs line read earlier (for
+          example above the Include line in sshd_config / ssh_config), or
+          "-o" options in /etc/sysconfig/sshd (OPTIONS) or /etc/default/ssh
+          (SSHD_OPTS). Server KEX now:
+          {{ ssh_pqc_srv_kex | join(',') }}. Client KEX now: {{ ssh_pqc_cli_kex | join(',') }}
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Note the remediation
+      ansible.builtin.set_fact:
+        ssh_pqc_fixed: true
+
+- name: Roll back
+  when: ssh_pqc_rollback | bool
+  block:
+    - name: Remove the role's config
+      ansible.builtin.include_tasks: "{{ ssh_pqc_os }}-rollback.yml"
+
+    - name: Re-audit
+      ansible.builtin.include_tasks: "{{ ssh_pqc_os }}-audit.yml"
+
+    - name: Re-evaluate
+      ansible.builtin.include_tasks: evaluate.yml
+
+- name: Record result
+  ansible.builtin.set_fact:
+    ssh_pqc_result:
+      status: >-
+        {{ (_would if ansible_check_mode else '')
+           ~ (('ROLLED BACK' if ssh_pqc_rolled_back | bool else 'NOTHING TO ROLL BACK')
+                if ssh_pqc_rollback | bool
+              else 'NOT CAPABLE' if not ssh_pqc_capable | bool
+              else 'REMEDIATED' if ssh_pqc_fixed | bool
+              else 'COMPLIANT' if (ssh_pqc_srv_ok | bool and ssh_pqc_cli_ok | bool)
+              else 'NON-COMPLIANT') }}
+      detail: >-
+        {{ ssh_pqc_version_str }} -
+        {{ ('now: ' ~ (ssh_pqc_issues | join('; ') or 'compliant without the role config'))
+             if ssh_pqc_rollback | bool and not ansible_check_mode
+           else 'check mode, nothing changed'
+             if (ssh_pqc_rollback | bool or ssh_pqc_fixed | bool) and ansible_check_mode
+           else _upgrade_hint[ansible_facts['os_family']] if not ssh_pqc_capable | bool
+           else 'config updated, server and client now use PQ key exchange' if ssh_pqc_fixed | bool
+           else 'ok' if not ssh_pqc_issues
+           else (ssh_pqc_issues | join('; ')) ~ ' (fix: ssh_pqc_remediate=true)' }}
+  vars:
+    # Only prefix statuses that describe a change.
+    _would: "{{ 'WOULD BE ' if (ssh_pqc_fixed | bool or (ssh_pqc_rollback | bool and ssh_pqc_rolled_back | bool)) else '' }}"
+    _upgrade_hint:
+      Debian: no PQ key exchange in this OpenSSH; needs 8.5+, i.e. Debian 12 / Ubuntu 22.04 or newer (OS upgrade)
+      RedHat: no PQ key exchange in this OpenSSH; try ssh_pqc_upgrade_package=true, else upgrade the OS release
+      Windows: no PQ key exchange in this OpenSSH; install a newer Win32-OpenSSH (e.g. winget install Microsoft.OpenSSH.Preview)

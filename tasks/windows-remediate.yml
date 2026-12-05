@@ -1,0 +1,136 @@
+---
+# Windows: set the algorithms in C:\ProgramData\ssh\sshd_config / ssh_config.
+#
+# sshd_config: settings must be global, so they go before the first Match block
+# (the stock Windows sshd_config ends with "Match Group administrators").
+# ssh_config: a managed "Host *" block at the end, so per-host blocks above it
+# keep their own settings.
+# The new file is validated as a temp copy before it replaces the real one.
+# The file as it was before the FIRST change is kept as <file>.pqc-bak (later
+# runs do not overwrite it), which ssh_pqc_rollback restores.
+
+- name: Server config (Windows)
+  when: ssh_pqc_server | bool and not ssh_pqc_srv_ok | bool
+  block:
+    - name: Set server algorithms in sshd_config
+      ansible.windows.win_powershell:
+        script: &ssh_pqc_set_config |
+          param(
+              [string]$Path,
+              [string[]]$Settings,     # "Keyword value" lines
+              [string]$BlockRegex,     # first line that starts a scoped block
+              [string]$Exe,            # sshd.exe or ssh.exe for validation
+              [string[]]$ValidateArgs, # {0} is replaced with the temp file
+              [switch]$AsDefaultBlock  # client: managed "Host *" block at the end
+          )
+          $ErrorActionPreference = 'Stop'
+          $lines = [System.Collections.Generic.List[string]]::new()
+          if (Test-Path $Path) {
+              foreach ($l in [IO.File]::ReadAllLines($Path)) { $lines.Add($l) }
+          }
+          $before = $lines -join "`n"
+
+          if ($AsDefaultBlock) {
+              # ssh_config: the first value obtained wins, so defaults belong in
+              # a "Host *" block at the END, after any per-host blocks.
+              $begin = '# BEGIN ssh-pqc (managed by Ansible)'
+              $end = '# END ssh-pqc'
+              $b = $lines.IndexOf($begin); $e = $lines.IndexOf($end)
+              if ($b -ge 0 -and $e -gt $b) { $lines.RemoveRange($b, $e - $b + 1) }
+              while ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -eq '') { $lines.RemoveAt($lines.Count - 1) }
+              if ($lines.Count -gt 0) { $lines.Add('') }
+              $lines.Add($begin); $lines.Add('Host *')
+              foreach ($s in $Settings) { $lines.Add("    $s") }
+              $lines.Add($end)
+          } else {
+              # sshd_config: global settings go before the first Match block.
+              foreach ($s in $Settings) {
+                  $key = ($s -split '\s+', 2)[0]
+                  # Only the global part (before the first Match/Host) counts.
+                  $blockStart = $lines.Count
+                  for ($i = 0; $i -lt $lines.Count; $i++) {
+                      if ($lines[$i] -match $BlockRegex) { $blockStart = $i; break }
+                  }
+                  $idx = -1
+                  for ($i = 0; $i -lt $blockStart; $i++) {
+                      if ($lines[$i] -match "^\s*$key\s") { $idx = $i; break }
+                  }
+                  if ($idx -ge 0) { $lines[$idx] = $s } else { $lines.Insert($blockStart, $s) }
+              }
+          }
+
+          if (($lines -join "`n") -eq $before) { $Ansible.Changed = $false; return }
+
+          # Validate a temp copy first. UTF-8 without BOM: a BOM breaks OpenSSH.
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $tmp = "$Path.pqc-new"
+          [IO.File]::WriteAllText($tmp, (($lines -join "`r`n") + "`r`n"), $utf8)
+          $vargs = $ValidateArgs | ForEach-Object { $_ -f $tmp }
+          $out = & $Exe @vargs 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) {
+              Remove-Item $tmp -Force
+              throw "Validation of the new $Path failed: $out"
+          }
+
+          if (Test-Path $Path) {
+              # Keep the original: only back up if no backup exists yet.
+              if (-not (Test-Path "$Path.pqc-bak")) { Copy-Item $Path "$Path.pqc-bak" }
+              # Write over the existing file so its ACL is kept.
+              [IO.File]::WriteAllText($Path, [IO.File]::ReadAllText($tmp), $utf8)
+              Remove-Item $tmp -Force
+          } else {
+              Move-Item $tmp $Path
+          }
+          $Ansible.Changed = $true
+        parameters:
+          Path: C:\ProgramData\ssh\sshd_config
+          Settings: "{{ _settings }}"
+          BlockRegex: '^\s*Match\s'
+          Exe: "{{ ssh_pqc_win_sshd }}"
+          ValidateArgs: ['-t', '-f', '{0}']
+      vars:
+        _settings: >-
+          {{ ['KexAlgorithms ' ~ ssh_pqc_want_srv_kex | join(',')]
+             + (['Ciphers ' ~ ssh_pqc_want_cipher | join(','), 'MACs ' ~ ssh_pqc_want_mac | join(',')]
+                if ssh_pqc_harden_ciphers | bool else []) }}
+      register: ssh_pqc_win_srv_cfg
+
+    # A restart can drop the session Ansible is using when it connects over
+    # SSH, so fire it off in the background and reconnect.
+    - name: Restart sshd
+      ansible.windows.win_service:
+        name: sshd
+        state: restarted
+      async: 60
+      poll: 0
+      # Not a handler: sshd must restart before the re-audit, not at play end.
+      when: ssh_pqc_win_srv_cfg is changed # noqa: no-handler
+
+    - name: Give sshd a moment to come back
+      ansible.builtin.pause:
+        seconds: 5
+      when: ssh_pqc_win_srv_cfg is changed # noqa: no-handler
+
+    - name: Drop the old connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Reconnect
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+
+    - name: Make sure sshd is running
+      ansible.windows.win_service:
+        name: sshd
+        state: started
+
+- name: Client config (Windows)
+  when: ssh_pqc_manage_client | bool and not ssh_pqc_cli_ok | bool
+  ansible.windows.win_powershell:
+    script: *ssh_pqc_set_config
+    parameters:
+      Path: C:\ProgramData\ssh\ssh_config
+      Settings: ["KexAlgorithms {{ ssh_pqc_want_cli_kex | join(',') }}"]
+      BlockRegex: '^\s*(Host|Match)\s'
+      Exe: "{{ ssh_pqc_win_ssh }}"
+      ValidateArgs: ['-G', '-F', '{0}', 'localhost']
+      AsDefaultBlock: true

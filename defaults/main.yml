@@ -1,0 +1,52 @@
+---
+# Defaults for the ssh_pqc role. Override with -e, group_vars or role params.
+
+# Change config on hosts that fail the audit. false = report only.
+ssh_pqc_remediate: false
+
+# Undo what remediation wrote. Cannot be combined with ssh_pqc_remediate.
+ssh_pqc_rollback: false
+
+# Also configure the OpenSSH client (outgoing connections from the host).
+# Always keeps a classical fallback, so it never breaks connections to
+# older servers.
+ssh_pqc_manage_client: true
+
+# true: the server offers ONLY PQ key exchange. Clients that lack it
+# (OpenSSH < 8.5, older PuTTY/WinSCP, many libraries) can no longer
+# connect. false: PQ is offered, classical curve25519/ECDH kept as fallback.
+ssh_pqc_strict: false
+
+# Limit server ciphers and MACs to the lists below.
+ssh_pqc_harden_ciphers: true
+
+# Linux: upgrade the installed OpenSSH packages to the newest version the
+# host's release offers before auditing. Does not change the OS release.
+ssh_pqc_upgrade_package: false
+
+# Preferred order. Only the ones the host supports are written to config.
+ssh_pqc_kex_pq:
+  - mlkem768x25519-sha256
+  - sntrup761x25519-sha512
+  - sntrup761x25519-sha512@openssh.com
+  - mlkem768nistp256-sha256
+  - mlkem1024nistp384-sha384
+ssh_pqc_kex_fallback:
+  - curve25519-sha256
+  - curve25519-sha256@libssh.org
+  - ecdh-sha2-nistp256
+  - ecdh-sha2-nistp384
+  - ecdh-sha2-nistp521
+  - diffie-hellman-group16-sha512
+  - diffie-hellman-group18-sha512
+ssh_pqc_ciphers:
+  - chacha20-poly1305@openssh.com
+  - aes256-gcm@openssh.com
+  - aes256-ctr
+ssh_pqc_macs:
+  - hmac-sha2-512-etm@openssh.com
+  - hmac-sha2-256-etm@openssh.com
+
+# A KEX name starting with one of these counts as post-quantum. (The old
+# sntrup4591761 experiment in OpenSSH 8.0-8.4 was withdrawn and is excluded.)
+ssh_pqc_kex_regex: "^(mlkem|sntrup761)"

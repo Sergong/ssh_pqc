@@ -1,0 +1,43 @@
+---
+# Entry point. Each host ends with an ssh_pqc_result fact ({status, detail});
+# tasks_from: summary prints them for all hosts.
+#
+# No "meta: end_host" anywhere: unsupported hosts just skip the rest of this
+# role, so tasks after the role in the caller's play still run for them.
+
+- name: Refuse to remediate and roll back in the same run
+  ansible.builtin.assert:
+    that: not (ssh_pqc_remediate | bool and ssh_pqc_rollback | bool)
+    fail_msg: Set ssh_pqc_remediate or ssh_pqc_rollback, not both.
+    quiet: true
+
+# Facts from a previous run of the role in the same playbook must not leak in.
+- name: Reset per-run facts
+  ansible.builtin.set_fact:
+    ssh_pqc_fixed: false
+    ssh_pqc_rolled_back: false
+
+# Fedora < 33 and RHEL-family < 9 pass crypto policy to sshd on its command
+# line, which beats any config file, so the drop-in approach cannot work.
+- name: Check the OS is supported
+  ansible.builtin.set_fact:
+    ssh_pqc_supported: >-
+      {{ ansible_facts['os_family'] in ['Debian', 'Windows']
+         or (ansible_facts['os_family'] == 'RedHat'
+             and (ansible_facts['distribution_major_version'] | int)
+                 >= (33 if ansible_facts['distribution'] == 'Fedora' else 9)) }}
+
+- name: Record unsupported OS
+  ansible.builtin.set_fact:
+    ssh_pqc_result:
+      status: SKIPPED
+      detail: >-
+        {{ ansible_facts['distribution'] | default('unknown') }} {{ ansible_facts['distribution_version'] | default('') }}
+        is not handled (Debian/Ubuntu, Fedora 33+, RHEL-family 9+ and Windows are)
+  when: not ssh_pqc_supported | bool
+
+# A "when" on include_tasks applies to the include only, not to every task in
+# the included file, so facts changing inside it cannot skip later tasks.
+- name: Audit, and remediate or roll back
+  ansible.builtin.include_tasks: run.yml
+  when: ssh_pqc_supported | bool

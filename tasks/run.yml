@@ -1,0 +1,64 @@
+---
+# Included by main.yml for supported operating systems.
+
+- name: Pick the task files for this OS
+  ansible.builtin.set_fact:
+    ssh_pqc_os: "{{ 'windows' if ansible_facts['os_family'] == 'Windows' else 'linux' }}"
+
+# In strict mode, refuse to lock out the control node.
+- name: Check this control node can still connect in strict mode
+  when: ssh_pqc_strict | bool and ssh_pqc_remediate | bool
+  run_once: true # noqa: run-once[task]
+  delegate_to: localhost
+  become: false
+  block:
+    - name: List KEX algorithms supported by the control node's ssh client
+      ansible.builtin.command: ssh -Q kex
+      register: ssh_pqc_controller_kex
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse strict mode if the control node has no PQ key exchange
+      ansible.builtin.assert:
+        that:
+          - ssh_pqc_controller_kex.stdout_lines | select('match', ssh_pqc_kex_regex) | list | length > 0
+        fail_msg: >-
+          ssh_pqc_strict=true would lock this control node out: its ssh client
+          supports no PQ key exchange. Upgrade OpenSSH here first.
+        quiet: true
+
+- name: Upgrade OpenSSH to the newest version this release offers (apt)
+  ansible.builtin.apt:
+    name:
+      - openssh-client
+      - openssh-server
+    state: latest # noqa: package-latest
+    only_upgrade: true
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+  when: ansible_facts['os_family'] == 'Debian' and ssh_pqc_upgrade_package | bool
+
+- name: Upgrade OpenSSH to the newest version this release offers (dnf)
+  ansible.builtin.dnf:
+    name:
+      - openssh-clients
+      - openssh-server
+    state: latest # noqa: package-latest
+    update_only: true
+  become: true
+  when: ansible_facts['os_family'] == 'RedHat' and ssh_pqc_upgrade_package | bool
+
+- name: Audit
+  ansible.builtin.include_tasks: "{{ ssh_pqc_os }}-audit.yml"
+
+- name: Record missing OpenSSH
+  ansible.builtin.set_fact:
+    ssh_pqc_result:
+      status: NO OPENSSH
+      detail: OpenSSH client/server not found
+  when: not ssh_pqc_installed | bool
+
+- name: Evaluate, then remediate or roll back
+  ansible.builtin.include_tasks: assess.yml
+  when: ssh_pqc_installed | bool

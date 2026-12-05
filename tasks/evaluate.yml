@@ -1,0 +1,41 @@
+---
+# OS-independent: decide what the host should use and whether it already does.
+# Reads the raw facts from <os>-audit.yml.
+
+- name: Evaluate post-quantum compliance
+  ansible.builtin.set_fact:
+    ssh_pqc_capable: "{{ _pq | length > 0 }}"
+    ssh_pqc_want_srv_kex: "{{ _pq + ([] if ssh_pqc_strict | bool else _fb) }}"
+    ssh_pqc_want_cli_kex: "{{ _pq + _fb }}"
+    ssh_pqc_want_cipher: "{{ ssh_pqc_ciphers | select('in', ssh_pqc_sup_cipher) | list }}"
+    ssh_pqc_want_mac: "{{ ssh_pqc_macs | select('in', ssh_pqc_sup_mac) | list }}"
+    # Server: in SSH the client's preference picks the KEX, so the server must
+    # OFFER PQ (and, in strict mode, offer nothing else).
+    ssh_pqc_srv_ok: >-
+      {{ (not ssh_pqc_server | bool)
+         or ((ssh_pqc_srv_kex | select('match', ssh_pqc_kex_regex) | list | length > 0)
+             and (not ssh_pqc_strict | bool
+                  or ssh_pqc_srv_kex | reject('match', ssh_pqc_kex_regex) | list | length == 0)
+             and (not ssh_pqc_harden_ciphers | bool
+                  or ((ssh_pqc_srv_cipher | difference(ssh_pqc_ciphers) | length == 0)
+                      and (ssh_pqc_srv_mac | difference(ssh_pqc_macs) | length == 0)))) }}
+    # Client: its FIRST KEX preference must be PQ.
+    ssh_pqc_cli_ok: >-
+      {{ (not ssh_pqc_manage_client | bool)
+         or (ssh_pqc_cli_kex[:1] | select('match', ssh_pqc_kex_regex) | list | length > 0) }}
+  vars:
+    _pq: "{{ ssh_pqc_kex_pq | select('in', ssh_pqc_sup_kex) | list }}"
+    _fb: "{{ ssh_pqc_kex_fallback | select('in', ssh_pqc_sup_kex) | list }}"
+
+- name: List what is wrong
+  ansible.builtin.set_fact:
+    ssh_pqc_issues: >-
+      {{ ([] if not ssh_pqc_server | bool or (ssh_pqc_srv_kex | select('match', ssh_pqc_kex_regex) | list)
+             else ['server offers no PQ key exchange'])
+         + (['server still offers classical key exchange (strict mode)']
+             if ssh_pqc_server | bool and ssh_pqc_strict | bool
+                and (ssh_pqc_srv_kex | reject('match', ssh_pqc_kex_regex) | list) else [])
+         + (['server allows ciphers/MACs outside the hardened list']
+             if ssh_pqc_server | bool and ssh_pqc_harden_ciphers | bool
+                and ((ssh_pqc_srv_cipher | difference(ssh_pqc_ciphers)) or (ssh_pqc_srv_mac | difference(ssh_pqc_macs))) else [])
+         + ([] if ssh_pqc_cli_ok | bool else ['client does not prefer PQ key exchange']) }}

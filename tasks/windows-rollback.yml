@@ -1,0 +1,86 @@
+---
+# Windows: undo windows-remediate.yml.
+#   sshd_config: restore sshd_config.pqc-bak, the file as it was before the
+#                playbook first changed it, then remove the backup.
+#   ssh_config:  remove the managed "Host *" block (delete the file if that
+#                leaves it empty, i.e. the playbook created it).
+
+- name: Restore sshd_config from its backup
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Path, [string]$Exe)
+      $ErrorActionPreference = 'Stop'
+      $bak = "$Path.pqc-bak"
+      if (-not (Test-Path $bak)) { $Ansible.Changed = $false; return }
+      if ($Exe) {
+          $out = & $Exe -t -f $bak 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "The backup $bak does not validate, nothing restored: $out" }
+      }
+      # Write over the existing file so its ACL is kept. UTF-8 without BOM.
+      $utf8 = New-Object System.Text.UTF8Encoding($false)
+      [IO.File]::WriteAllText($Path, [IO.File]::ReadAllText($bak), $utf8)
+      Remove-Item $bak -Force
+      $Ansible.Changed = $true
+    parameters:
+      Path: C:\ProgramData\ssh\sshd_config
+      Exe: "{{ ssh_pqc_win_sshd | default('', true) }}"
+  register: ssh_pqc_win_rb_srv
+
+- name: Remove the managed block from ssh_config
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Path)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      if (-not (Test-Path $Path)) { return }
+      $lines = [System.Collections.Generic.List[string]]::new()
+      foreach ($l in [IO.File]::ReadAllLines($Path)) { $lines.Add($l) }
+      $b = $lines.IndexOf('# BEGIN ssh-pqc (managed by Ansible)')
+      $e = $lines.IndexOf('# END ssh-pqc')
+      if ($b -lt 0 -or $e -lt $b) { return }
+      $lines.RemoveRange($b, $e - $b + 1)
+      while ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -eq '') { $lines.RemoveAt($lines.Count - 1) }
+      if ($lines.Count -eq 0) {
+          Remove-Item $Path -Force
+      } else {
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), $utf8)
+      }
+      Remove-Item "$Path.pqc-bak" -Force -ErrorAction SilentlyContinue
+      $Ansible.Changed = $true
+    parameters:
+      Path: C:\ProgramData\ssh\ssh_config
+  register: ssh_pqc_win_rb_cli
+
+- name: Note whether anything was rolled back
+  ansible.builtin.set_fact:
+    ssh_pqc_rolled_back: "{{ ssh_pqc_win_rb_srv is changed or ssh_pqc_win_rb_cli is changed }}"
+
+# Same as in windows-remediate.yml: a restart can drop the session Ansible is
+# using when it connects over SSH, so fire it off in the background.
+# Not a handler: sshd must restart before the re-audit, not at play end.
+- name: Restart sshd with its previous config
+  when: ssh_pqc_win_rb_srv is changed # noqa: no-handler
+  block:
+    - name: Restart sshd
+      ansible.windows.win_service:
+        name: sshd
+        state: restarted
+      async: 60
+      poll: 0
+
+    - name: Give sshd a moment to come back
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Drop the old connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Reconnect
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+
+    - name: Make sure sshd is running
+      ansible.windows.win_service:
+        name: sshd
+        state: started
