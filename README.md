@@ -110,6 +110,7 @@ sudo systemctl try-reload-or-restart sshd   # Fedora/RHEL; "ssh" on Debian/Ubunt
 
 ```bash
 ANSIBLE_ROLES_PATH=.. ansible-playbook test/test.yml -i test/inventory --check --diff
+ANSIBLE_ROLES_PATH=.. ansible-lint
 ```
 
 ## License

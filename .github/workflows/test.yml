@@ -11,6 +11,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # The test playbook finds the role by name in the checkout's parent dir.
+      ANSIBLE_ROLES_PATH: ${{ github.workspace }}/..
 
     steps:
       - name: Checkout code
@@ -30,6 +33,4 @@ jobs:
         run: ansible-lint
 
       - name: Run Ansible Role Test
-        env:
-          ANSIBLE_ROLES_PATH: ${{ github.workspace }}/..
         run: ansible-playbook test/test.yml -i test/inventory --check --diff

@@ -1,13 +1,13 @@
 ---
 # Run with --check: audits for real (the read-only commands also run in check
 # mode) and dry-runs remediation without changing anything.
-- name: Test role on localhost # noqa: role-name[path]
+- name: Test role on localhost
   hosts: localhost
   vars:
     ssh_pqc_remediate: true
 
   roles:
-    - ../ssh_pqc
+    - ssh_pqc
 
 - name: Summary
   hosts: localhost
@@ -15,7 +15,7 @@
   tasks:
     - name: Post-quantum SSH status per host
       ansible.builtin.include_role:
-        name: ../ssh_pqc # noqa: role-name[path]
+        name: ssh_pqc
         tasks_from: summary
 
     - name: The role must have recorded a result
